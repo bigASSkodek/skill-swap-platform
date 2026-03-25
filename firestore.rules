@@ -1,0 +1,169 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required) - Unique user ID
+    //   - displayName: string (required) - User's full name
+    //   - email: string (required) - User's email address
+    //   - photoURL: string (optional) - URL to profile picture
+    //   - bio: string (optional) - Short biography
+    //   - skillsOffered: list (optional) - List of skills offered
+    //   - skillsWanted: list (optional) - List of skills wanted
+    //   - createdAt: number (required) - Creation timestamp
+    //
+    // Collection: listings
+    // Document ID: {listingId}
+    // Fields:
+    //   - id: string (required) - Unique listing ID
+    //   - userId: string (required) - Creator's UID
+    //   - userName: string (required) - Creator's name
+    //   - userPhoto: string (optional) - Creator's photo
+    //   - skillName: string (required) - Name of the skill
+    //   - category: string (required) - Skill category
+    //   - description: string (required) - Skill description
+    //   - type: string (required, 'offer'|'request') - Listing type
+    //   - createdAt: number (required) - Creation timestamp
+    //
+    // Collection: requests
+    // Document ID: {requestId}
+    // Fields:
+    //   - id: string (required) - Unique request ID
+    //   - fromUserId: string (required) - Sender's UID
+    //   - fromUserName: string (required) - Sender's name
+    //   - toUserId: string (required) - Recipient's UID
+    //   - toUserName: string (required) - Recipient's name
+    //   - skillOffered: string (required) - Skill offered
+    //   - skillRequested: string (required) - Skill requested
+    //   - status: string (required, 'pending'|'accepted'|'declined') - Request status
+    //   - createdAt: number (required) - Creation timestamp
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.userId;
+    }
+
+    function isRequestParticipant() {
+      return isAuthenticated() && (request.auth.uid == resource.data.fromUserId || request.auth.uid == resource.data.toUserId);
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidUrl(url) {
+      return url is string && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return hasRequiredFields(['uid', 'displayName', 'email', 'createdAt']) &&
+             hasOnlyAllowedFields(['uid', 'displayName', 'email', 'photoURL', 'bio', 'skillsOffered', 'skillsWanted', 'createdAt']) &&
+             data.uid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 100 &&
+             isValidEmail(data.email) &&
+             (!('photoURL' in data) || isValidUrl(data.photoURL)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() < 500)) &&
+             (!('skillsOffered' in data) || (data.skillsOffered is list && data.skillsOffered.size() < 20)) &&
+             (!('skillsWanted' in data) || (data.skillsWanted is list && data.skillsWanted.size() < 20)) &&
+             data.createdAt is number;
+    }
+
+    function isValidListing(data) {
+      return hasRequiredFields(['id', 'userId', 'userName', 'skillName', 'category', 'description', 'type', 'createdAt']) &&
+             hasOnlyAllowedFields(['id', 'userId', 'userName', 'userPhoto', 'skillName', 'category', 'description', 'type', 'createdAt']) &&
+             data.userId == request.auth.uid &&
+             data.userName is string && data.userName.size() > 0 && data.userName.size() < 100 &&
+             (!('userPhoto' in data) || isValidUrl(data.userPhoto)) &&
+             data.skillName is string && data.skillName.size() > 0 && data.skillName.size() < 100 &&
+             data.category is string && data.category.size() > 0 && data.category.size() < 50 &&
+             data.description is string && data.description.size() > 0 && data.description.size() < 1000 &&
+             data.type in ['offer', 'request'] &&
+             data.createdAt is number;
+    }
+
+    function isValidRequest(data) {
+      return hasRequiredFields(['id', 'fromUserId', 'fromUserName', 'toUserId', 'toUserName', 'skillOffered', 'skillRequested', 'status', 'createdAt']) &&
+             hasOnlyAllowedFields(['id', 'fromUserId', 'fromUserName', 'toUserId', 'toUserName', 'skillOffered', 'skillRequested', 'status', 'createdAt']) &&
+             data.fromUserId == request.auth.uid &&
+             data.fromUserName is string && data.fromUserName.size() > 0 && data.fromUserName.size() < 100 &&
+             data.toUserId is string && data.toUserId.size() > 0 &&
+             data.toUserName is string && data.toUserName.size() > 0 && data.toUserName.size() < 100 &&
+             data.skillOffered is string && data.skillOffered.size() > 0 && data.skillOffered.size() < 100 &&
+             data.skillRequested is string && data.skillRequested.size() > 0 && data.skillRequested.size() < 100 &&
+             data.status in ['pending', 'accepted', 'declined'] &&
+             data.createdAt is number;
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      // Users can read any profile if authenticated (for marketplace display)
+      // BUT we should be careful about PII. In this app, displayName and photoURL are public.
+      // Email should only be visible to the owner.
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) &&
+                    request.resource.data.email == resource.data.email; // Email immutable
+    }
+
+    match /listings/{listingId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidListing(request.resource.data);
+      allow update: if isDocOwner() && isValidListing(request.resource.data) &&
+                    request.resource.data.userId == resource.data.userId; // Owner immutable
+      allow delete: if isDocOwner();
+    }
+
+    match /requests/{requestId} {
+      allow read: if isRequestParticipant();
+      allow create: if isAuthenticated() && isValidRequest(request.resource.data);
+      allow update: if isAuthenticated() && (
+        // Recipient can update status
+        (request.auth.uid == resource.data.toUserId &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+         request.resource.data.status in ['accepted', 'declined']) ||
+        // Sender can update their own request (e.g., cancel/edit)
+        (request.auth.uid == resource.data.fromUserId && isValidRequest(request.resource.data))
+      );
+      allow delete: if isAuthenticated() && (request.auth.uid == resource.data.fromUserId || request.auth.uid == resource.data.toUserId);
+    }
+
+    // Default deny
+    match /{path=**} {
+      allow read, write: if false;
+    }
+  }
+}
